@@ -3,10 +3,17 @@ from django.utils import timezone
 import datetime
 from mentor_mentee.models import User
 
+# The app's own item types, sent verbatim by prepareVideoReportPayload. A family
+# word alone ('drive') could not tell a Drive file from a device or ISKCON one,
+# so every non-YouTube video arrived labelled 'drive' and wore a Drive icon in
+# the mentor's report.
 VIDEO_TYPES = [
-    ('drive', 'Drive'),
-    ('device', 'Device'),
-    ('youtube', 'YouTube'),
+    ('drive_file', 'Drive file'),
+    ('drive_folder', 'Drive folder'),
+    ('device_file', 'Device file'),
+    ('iskcon_file', 'ISKCON file'),
+    ('youtube_video', 'YouTube video'),
+    ('youtube_playlist', 'YouTube playlist'),
 ]
 
 class Video(models.Model):
@@ -14,7 +21,7 @@ class Video(models.Model):
     videoId = models.CharField(max_length=255, unique=True)
     name = models.TextField()
     duration = models.IntegerField(default=0)
-    type = models.CharField(max_length=10, choices=VIDEO_TYPES)
+    type = models.CharField(max_length=20, choices=VIDEO_TYPES)
     mimetype = models.TextField()
 
     def __str__(self):
@@ -29,6 +36,10 @@ class VideoWatchReport(models.Model):
 
     watchedIntervals = models.JSONField()
     todayIntervals = models.JSONField()
+    # [[startEpochMs, endEpochMs], ...] - when in the day the watching happened,
+    # as opposed to the two above, which are positions inside the media. Default
+    # empty so a client that has not been updated yet still uploads cleanly.
+    clockIntervals = models.JSONField(default=list, blank=True)
 
     date = models.DateField(default=datetime.date.today)  # Format: YYYY-MM-DD
     lastWatchedAt = models.DateTimeField(default=timezone.now)  # Full timestamp
