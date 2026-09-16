@@ -9,7 +9,8 @@ from .serializers import *
 from notifications.models import *
 from notifications.utils import *
 from firebase.models import *
-from firebase.firebaseUtils.fcm import send_fcm_notification
+from firebase.firebaseUtils.fcm import send_fcm_notification, wake_user
+from django.utils import timezone
 
 # NOTIFICATION_SERVER_URL = "http://10.11.26.220:1000/notifications/create/"
 NOTIFICATION_SERVER_URL = "https://at-notif-backend0210.onrender.com/notifications/create/"
@@ -123,12 +124,16 @@ def respond_mentorship_request(request):
 
     try:
         req = MentorshipRequest.objects.get(id=request_id)
+        mentee_user = None
+        mentor_user = None
         if action == 'approve':
             req.status = 'approved'
             if req.type =="mentor":
-             Mentorship.objects.create(mentor=req.receiver, mentee=req.sender)
+             mentor_user, mentee_user = req.receiver, req.sender
             if req.type =="mentee":
-             Mentorship.objects.create(mentor=req.sender, mentee=req.receiver)
+             mentor_user, mentee_user = req.sender, req.receiver
+            if mentor_user and mentee_user:
+             Mentorship.objects.create(mentor=mentor_user, mentee=mentee_user)
         elif action == 'reject':
             req.status = 'rejected'
         else:
@@ -146,6 +151,30 @@ def respond_mentorship_request(request):
         )
     
         push_notification(notification, req.sender)
+
+        # Silent, to both, and separate from the visible one above.
+        #
+        # The visible push carries a notification block, which on Android a
+        # killed app hands to the system tray without ever running the app's
+        # handler — so it cannot be relied on to make anything happen. These
+        # can: a data-only message starts the process and runs the background
+        # handler, which is what lets a mentee grant Drive access without ever
+        # opening the app, and their mentor read it afterwards.
+        #
+        # The mentee is the one that matters — nothing downstream can happen
+        # until their device has granted — but the mentor is woken too so the
+        # new mentorship is on their list either way.
+        if action == 'approve' and mentee_user and mentor_user:
+            wake_user(mentee_user, {
+                'type': 'mentorship_changed',
+                'role': 'mentee',
+                'mentorId': str(mentor_user.id),
+            })
+            wake_user(mentor_user, {
+                'type': 'mentorship_changed',
+                'role': 'mentor',
+                'menteeId': str(mentee_user.id),
+            })
         # notification.status = 'sent'
         # notification.save()
 
@@ -208,10 +237,118 @@ def get_mentors_and_mentees(request, user_id):
     mentors_qs = Mentorship.objects.filter(mentee=user).select_related('mentor')
     mentors = [mentorship.mentor for mentorship in mentors_qs]
 
+    # The mentee rows carry the folder their notes can be read from, so a
+    # mentor learns that their mentee's device has granted access as part of a
+    # list they fetch anyway — no extra request, and no finding out by trying.
+    # Empty means "not shared yet", which is a different thing from "no notes"
+    # and worth being able to say so.
+    mentee_data = UserSerializer(mentees, many=True).data
+    folders = {m.mentee_id: m.notes_folder_id for m in mentees_qs}
+    for row in mentee_data:
+        row["notes_folder_id"] = folders.get(row.get("id"), "")
+
+    # And on the mentor rows, which folder this user has already published to
+    # each of them. That makes the server the record of what has been shared,
+    # so the sharing code needs no local bookkeeping to know what is already
+    # done — and nothing to migrate when that code moves between languages.
+    mentor_data = UserSerializer(mentors, many=True).data
+    published = {m.mentor_id: m.notes_folder_id for m in mentors_qs}
+    for row in mentor_data:
+        row["notes_folder_id"] = published.get(row.get("id"), "")
+
     return Response({
-        "mentors": UserSerializer(mentors, many=True).data,
-        "mentees": UserSerializer(mentees, many=True).data
+        "mentors": mentor_data,
+        "mentees": mentee_data
     })
+
+
+@api_view(['POST'])
+def notes_updated(request):
+    """
+    A mentee's device reporting that it has just uploaded new backup files.
+
+    Only that device knows — the upload goes straight from the phone to their
+    own Drive, never through here. Without being told, a mentor could only
+    find out by asking Drive on a timer, which means asking many times per
+    change and still being late. This says it once, when it happens.
+
+    Nothing about the notes themselves passes through: only that there is
+    something new to go and read.
+    """
+    user_id = request.data.get('user_id')
+    if not user_id:
+        return Response({'error': 'user_id is required.'}, status=400)
+
+    # Only mentors who can actually read it. A mentorship whose folder has not
+    # been published yet has nothing to fetch, and waking it would send the
+    # worker to look at a folder it cannot open.
+    mentorships = Mentorship.objects.filter(
+        mentee_id=user_id
+    ).exclude(notes_folder_id="").select_related('mentor')
+
+    # Five minutes, because that is about how long this stays true. A mentor
+    # only acts on it while they have this mentee's report open, and if they
+    # were not looking when it was sent they will fetch on opening it anyway.
+    # Kept short so a busy day's worth of these cannot fill the hundred-slot
+    # queue FCM keeps for an offline device and take the grant with it.
+    NOTES_UPDATED_TTL = 5 * 60
+
+    woken = 0
+    for mentorship in mentorships:
+        wake_user(mentorship.mentor, {
+            'type': 'notes_updated',
+            'menteeId': str(user_id),
+        }, ttl_seconds=NOTES_UPDATED_TTL)
+        woken += 1
+
+    return Response({'status': 'ok', 'woken': woken}, status=200)
+
+
+@api_view(['POST'])
+def publish_notes_folder(request):
+    """
+    A mentee's device reporting that it has shared its backup folder with one
+    of its mentors.
+
+    Only the mentee's device can know this — the grant happens there, against
+    their own Drive — so this is the one moment the fact exists anywhere it can
+    be written down. Storing it is what lets the mentor stop guessing; the push
+    below is only so they do not have to wait for their next refresh to find
+    out.
+    """
+    mentor_id = request.data.get('mentor_id')
+    mentee_id = request.data.get('mentee_id')
+    folder_id = request.data.get('folder_id') or ""
+
+    if not mentor_id or not mentee_id:
+        return Response(
+            {'error': 'mentor_id and mentee_id are required.'}, status=400
+        )
+
+    try:
+        mentorship = Mentorship.objects.get(
+            mentor_id=mentor_id, mentee_id=mentee_id
+        )
+    except Mentorship.DoesNotExist:
+        return Response({'error': 'No mentorship between these users.'}, status=404)
+
+    # An unchanged value still returns 200, but pushes nothing: syncBackupSharing
+    # runs on every connection refresh, and waking the mentor each time would
+    # turn a one-off handshake into a recurring one.
+    unchanged = mentorship.notes_folder_id == folder_id
+    mentorship.notes_folder_id = folder_id
+    mentorship.notes_shared_at = timezone.now() if folder_id else None
+    mentorship.save(update_fields=['notes_folder_id', 'notes_shared_at'])
+
+    if folder_id and not unchanged:
+        # Silent: the mentor never asked about any of this. It wakes their app
+        # so the notes are already downloaded by the time they look.
+        wake_user(mentorship.mentor, {
+            'type': 'notes_shared',
+            'menteeId': str(mentee_id),
+        })
+
+    return Response({'status': 'ok', 'changed': not unchanged}, status=200)
     
 # //////////////////////////////////////////////////////////////////
 @api_view(['GET'])

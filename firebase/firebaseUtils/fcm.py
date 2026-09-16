@@ -2,6 +2,7 @@ import firebase_admin
 from firebase_admin import credentials, messaging
 import os
 import json
+import time
 from decouple import config
 
 # Path to the service account key
@@ -75,6 +76,66 @@ def _delete_token(token):
     from firebase.models import DeviceToken
 
     DeviceToken.objects.filter(token=token).delete()
+
+
+def send_fcm_data(token, data, ttl_seconds=None):
+    """
+    A push with no notification block — it wakes the app and says nothing.
+
+    For facts the app needs to act on but the user never asked about. A tray
+    entry reading "Priya's notes are reachable" would be noise about plumbing;
+    what it should do is quietly make the notes be there.
+
+    `ttl_seconds` is worth setting for anything whose value expires. FCM holds
+    at most 100 undelivered data messages per device and then throws away the
+    whole queue — so a stream of messages that stopped mattering minutes ago
+    can push out the one or two that still do. A short life means they expire
+    instead of taking up a slot.
+
+    Left unset, FCM's default is four weeks, which is right for the rare and
+    important ones: a grant that could not be delivered still needs to be.
+    """
+    apns_headers = {"apns-priority": "5"}
+    if ttl_seconds is not None:
+        # APNs wants an absolute moment to give up at; FCM wants a duration.
+        apns_headers["apns-expiration"] = str(int(time.time()) + ttl_seconds)
+
+    message = messaging.Message(
+        token=token,
+        data={k: str(v) for k, v in (data or {}).items()},
+        # Still high priority: the point is to be acted on now rather than
+        # whenever the OS next feels like delivering it.
+        android=messaging.AndroidConfig(priority="high", ttl=ttl_seconds),
+        apns=messaging.APNSConfig(
+            headers=apns_headers,
+            payload=messaging.APNSPayload(
+                aps=messaging.Aps(content_available=True),
+            ),
+        ),
+    )
+
+    try:
+        return messaging.send(message)
+    except (messaging.UnregisteredError, messaging.SenderIdMismatchError):
+        # Same as above: a token for an app that is gone is not an error worth
+        # raising, and the row is cleaned up by the notification path already.
+        print("⚠️ Stale token on a silent push — ignoring")
+        return None
+    except Exception as e:
+        print(f"❌ Silent push failed: {e}")
+        return None
+
+
+def wake_user(user, data, ttl_seconds=None):
+    """Silent push to every device belonging to `user`."""
+    from firebase.models import DeviceToken
+
+    tokens = list(
+        DeviceToken.objects.filter(user=user).values_list("token", flat=True)
+    )
+    sent = sum(1 for t in tokens if send_fcm_data(t, data, ttl_seconds))
+    print(f"📨 Woke {sent}/{len(tokens)} devices for {user.email}")
+    return sent
 
 
 def notify_user(user, title, body, data=None):

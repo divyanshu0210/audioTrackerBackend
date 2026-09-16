@@ -12,6 +12,12 @@ urlpatterns = [
     path('request/cancel/', cancel_mentorship_request),
     path('request/received/<str:user_id>/', get_received_requests),
     path('request/all/<str:user_id>/', get_mentorship_requests),
+    # Before the <user_id> route, not after. Django takes the first pattern
+    # that matches and <str:user_id> happily matches the literal
+    # "notes-folder" — which sent every POST here to the GET-only list view
+    # and answered it 405.
+    path('mentorships/notes-folder/', publish_notes_folder),
+    path('mentorships/notes-updated/', notes_updated),
     path('mentorships/<str:user_id>/', get_mentors_and_mentees),
 
 

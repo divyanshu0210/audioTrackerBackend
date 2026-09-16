@@ -32,6 +32,12 @@ def upload_video_report(request):
         'type': video_data.get('type') or 'drive_file',
         'mimetype': video_data.get('mimetype') or 'application/octet-stream',
     }
+    # Same reasoning as the name below: absent means "this client did not say",
+    # not "there is no copy". An older build uploads no such key at all, and
+    # blanking a stored id would take away the only way a mentor can play the
+    # recording.
+    if video_data.get('drive_file_id'):
+        video_defaults['drive_file_id'] = video_data['drive_file_id']
     # Only when the client actually sent one — a report that arrives without a
     # name must not blank out the name already on the row.
     if video_data.get('name'):
@@ -151,6 +157,11 @@ def get_watch_history_by_date(request):
             "duration": r.video.duration,
             "source_type": r.video.type,
             "mimetype": r.video.mimetype,
+            # Empty for everything but a shared device file. The client reads
+            # it straight onto the row it builds, which is what makes a
+            # mentee's recording play from the report without waiting on any
+            # other sync.
+            "drive_file_id": r.video.drive_file_id,
         }
         for r in reports
     ]

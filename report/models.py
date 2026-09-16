@@ -24,6 +24,14 @@ class Video(models.Model):
     type = models.CharField(max_length=20, choices=VIDEO_TYPES)
     mimetype = models.TextField()
 
+    # Only ever set for a device_file, and only once its owner has uploaded a
+    # copy (see share/shareDeviceFile). Without it a mentor opening a mentee's
+    # device recording has nothing to play: the bytes are on a phone this
+    # server cannot reach and neither can they, and the id of the shared copy
+    # is the whole address. Every other type is already reachable from videoId
+    # - a YouTube id, a Drive id, an ISKCON site path.
+    drive_file_id = models.CharField(max_length=255, blank=True, default="")
+
     def __str__(self):
         return f"{self.name} ({self.type})"
 

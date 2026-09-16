@@ -67,6 +67,19 @@ class Mentorship(models.Model):
     mentee = models.ForeignKey('User', on_delete=models.CASCADE, related_name='mentors')
     started_at = models.DateTimeField(auto_now_add=True)
 
+    # The Drive folder holding the mentee's backup, published by the mentee's
+    # own device once it has granted this mentor read access to it. Empty until
+    # then, and that emptiness is the point: only the mentee's device knows
+    # when the grant has happened, so without somewhere to say so the mentor
+    # can only find out by repeatedly trying to read a folder that may not be
+    # shared for days.
+    #
+    # Not a secret. Under a named permission the id grants nothing to anyone
+    # who is not already on the folder's access list — it is a pointer to a
+    # locked door, and no note ever passes through here.
+    notes_folder_id = models.CharField(max_length=255, blank=True, default="")
+    notes_shared_at = models.DateTimeField(null=True, blank=True)
+
     class Meta:
         unique_together = ('mentor', 'mentee')
 
