@@ -9,4 +9,5 @@ urlpatterns = [
     path('report/',include('report.urls')),
     path('notifications/', include('notifications.urls')),
     path('fcm/', include('firebase.urls')),
+    path('verses/', include('verses.urls')),
 ]

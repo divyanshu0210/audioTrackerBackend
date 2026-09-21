@@ -53,6 +53,7 @@ INSTALLED_APPS = [
     'report',
     'notifications',
     'firebase',
+    'verses',
 ]
 
 MIDDLEWARE = [
