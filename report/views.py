@@ -1,7 +1,7 @@
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
-from .models import Video, VideoWatchReport, SadhanaScore
+from .models import Video, VideoWatchReport, SadhanaScore, YouTubeSearch
 from mentor_mentee.models import User, Mentorship
 from django.utils import timezone
 from collections import defaultdict
@@ -137,6 +137,50 @@ def get_sadhana_scores(request):
             return Response({'error': 'to must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
         scores = scores.filter(date__lte=parsed)
     return Response([_sadhana_data(score) for score in scores], status=status.HTTP_200_OK)
+
+
+@api_view(['GET', 'POST'])
+def youtube_searches(request):
+    if request.method == 'POST':
+        user_id = request.data.get('user')
+        searches = request.data.get('searches')
+        if not user_id or not isinstance(searches, list):
+            return Response({'error': 'user and searches are required'}, status=400)
+        if not User.objects.filter(pk=user_id).exists():
+            return Response({'error': 'User does not exist'}, status=404)
+        with transaction.atomic():
+            for item in searches:
+                query = str(item.get('query') or '').strip()
+                key = str(item.get('queryKey') or '').strip()
+                try:
+                    searched_at = parse_datetime(item.get('searchedAt') or '')
+                    local_date = parse_date(item.get('date') or '')
+                except (ValueError, TypeError):
+                    return Response({'error': 'Invalid search date'}, status=400)
+                if not query or not key or not searched_at or not local_date:
+                    return Response({'error': 'Invalid search'}, status=400)
+                previous = YouTubeSearch.objects.filter(user_id=user_id, query_key=key).first()
+                if previous and previous.searched_at >= searched_at:
+                    continue
+                YouTubeSearch.objects.update_or_create(
+                    user_id=user_id, query_key=key,
+                    defaults={'query': query, 'searched_at': searched_at, 'local_date': local_date},
+                )
+        return Response({'ok': True})
+    user_id = request.query_params.get('userId')
+    if not user_id or not request.query_params.get('mentor_id'):
+        return Response({'error': 'userId and mentor_id are required'}, status=400)
+    if not _can_read_user(request, user_id):
+        return Response({'error': 'No mentorship between these users.'}, status=403)
+    try:
+        start = parse_date(request.query_params.get('from') or '')
+        end = parse_date(request.query_params.get('to') or '')
+    except ValueError:
+        return Response({'error': 'Invalid date range'}, status=400)
+    if not start or not end or start > end:
+        return Response({'error': 'Invalid date range'}, status=400)
+    rows = YouTubeSearch.objects.filter(user_id=user_id, local_date__range=(start, end)).order_by('-searched_at')
+    return Response([{'query': row.query, 'searchedAt': row.searched_at.isoformat(), 'date': row.local_date.isoformat()} for row in rows])
 
 
 @api_view(['POST'])

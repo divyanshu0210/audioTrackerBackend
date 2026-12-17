@@ -8,5 +8,6 @@ urlpatterns = [
     path('hourly-watch-map/', get_hourly_watch_map),
     path('upload-sadhana-score/', upload_sadhana_score),
     path('sadhana-scores/', get_sadhana_scores),
+    path('youtube-searches/', youtube_searches),
 ]
 

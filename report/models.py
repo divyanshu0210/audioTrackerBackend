@@ -88,3 +88,13 @@ class SadhanaScore(models.Model):
 
     def __str__(self):
         return f"{self.user_id} - Sadhana - {self.date}"
+
+class YouTubeSearch(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, db_column='userId')
+    query_key = models.TextField()
+    query = models.TextField()
+    searched_at = models.DateTimeField()
+    local_date = models.DateField()
+
+    class Meta:
+        unique_together = ('user', 'query_key')
