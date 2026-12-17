@@ -62,3 +62,29 @@ class VideoWatchReport(models.Model):
 
     def __str__(self):
         return f"{self.user_id} - {self.video_id} - {self.date}"
+
+
+class SadhanaScore(models.Model):
+    user = models.ForeignKey(User, on_delete=models.CASCADE, to_field='id', db_column='userId')
+    date = models.DateField()
+    wakebefore = models.BooleanField(null=True)
+    fullMorningProgram = models.BooleanField(null=True)
+    chantingRounds = models.FloatField(null=True)
+    japaCompletebefore = models.BooleanField(null=True)
+    mangalArati = models.BooleanField(null=True)
+    morningClass = models.BooleanField(null=True)
+    yoga = models.BooleanField(null=True)
+    bookReading = models.FloatField(null=True)
+    personalHearing = models.FloatField(null=True)
+    studyHours = models.FloatField(null=True)
+    sevaHours = models.FloatField(null=True)
+    sleepbefore = models.BooleanField(null=True)
+    notes = models.TextField(blank=True, default='')
+    updated_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        unique_together = ('user', 'date')
+        ordering = ['date']
+
+    def __str__(self):
+        return f"{self.user_id} - Sadhana - {self.date}"

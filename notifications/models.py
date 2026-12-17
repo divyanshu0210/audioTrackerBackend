@@ -9,6 +9,7 @@ class Notification(models.Model):
         ('cancelled', 'Cancelled'),
         ('assignment', 'Assignment'),
         ('report', 'Report'),
+        ('sadhana', 'Sadhana Report'),
     ]
 
     STATUS_CHOICES = [
@@ -24,6 +25,7 @@ class Notification(models.Model):
 
     type = models.CharField(max_length=20, choices=NOTIFICATION_TYPES)
     status = models.CharField(max_length=10, choices=STATUS_CHOICES, default='pending')
+    message = models.TextField(blank=True, default='')
     created_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):

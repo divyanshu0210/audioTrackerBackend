@@ -1,7 +1,7 @@
 from notifications.models import Notification
 
 
-def push_notification(notification: Notification, receiver) -> int:
+def push_notification(notification: Notification, receiver, body=None) -> int:
     """
     Push `notification` to every device belonging to `receiver`.
 
@@ -15,7 +15,7 @@ def push_notification(notification: Notification, receiver) -> int:
     from firebase.firebaseUtils.fcm import notify_user
 
     title = get_notification_title_by_type(notification.type)
-    body = get_notification_body(notification)
+    body = body or notification.message or get_notification_body(notification)
 
     return notify_user(
         user=receiver,
@@ -47,6 +47,8 @@ def get_notification_body(notification: Notification) -> str:
         return f"You have received new assignments from {sender_name}."
     elif notif_type == "report":
         return f"{sender_name} has submitted a report for your review."
+    elif notif_type == "sadhana":
+        return f"{sender_name} has submitted a Sadhana report."
     elif notif_type == "approved":
         return f"{sender_name} has approved your request."
     elif notif_type == "rejected":
@@ -64,6 +66,8 @@ def get_notification_title_by_type(notif_type: str) -> str:
         return "New Assignment"
     elif notif_type == "report":
         return "Report Submitted"
+    elif notif_type == "sadhana":
+        return "Sadhana Report Submitted"
     elif notif_type in ["approved", "rejected", "cancelled"]:
         return "Mentorship Status"
     else:

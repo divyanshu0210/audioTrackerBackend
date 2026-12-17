@@ -1,14 +1,142 @@
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
-from .models import Video, VideoWatchReport
+from .models import Video, VideoWatchReport, SadhanaScore
 from mentor_mentee.models import User, Mentorship
 from django.utils import timezone
 from collections import defaultdict
-from datetime import date as date_type, timedelta
-from django.utils.dateparse import parse_datetime
-from django.db import IntegrityError
+from datetime import date as date_type, timedelta, timezone as datetime_timezone
+from django.utils.dateparse import parse_datetime, parse_date
+from django.db import IntegrityError, transaction
 from django.db.models import Sum
+from notifications.models import Notification
+from notifications.utils import push_notification
+import logging
+
+logger = logging.getLogger(__name__)
+
+SADHANA_FIELDS = [
+    'wakebefore', 'fullMorningProgram', 'chantingRounds',
+    'japaCompletebefore', 'mangalArati', 'morningClass', 'yoga',
+    'bookReading', 'personalHearing', 'studyHours', 'sevaHours',
+    'sleepbefore', 'notes',
+]
+
+
+def _sadhana_data(score):
+    return {
+        'date': score.date.isoformat(),
+        **{field: getattr(score, field) for field in SADHANA_FIELDS},
+        'updatedAt': score.updated_at.isoformat(),
+    }
+
+
+def _can_read_user(request, user_id):
+    viewer_id = request.query_params.get('mentor_id')
+    if viewer_id and viewer_id != str(user_id):
+        return Mentorship.objects.filter(mentor_id=viewer_id, mentee_id=user_id).exists()
+    return not viewer_id or viewer_id == str(user_id)
+
+
+@api_view(['POST'])
+def upload_sadhana_score(request):
+    user_id = request.data.get('user') or request.data.get('userId')
+    scores = request.data.get('scores')
+    is_batch = scores is not None
+    if not is_batch:
+        scores = [request.data]
+    if not user_id or not isinstance(scores, list) or not scores:
+        return Response({'error': 'user and scores are required'}, status=status.HTTP_400_BAD_REQUEST)
+
+    parsed_scores = []
+    seen_dates = set()
+    for item in scores:
+        if not isinstance(item, dict):
+            return Response({'error': 'each score must be an object'}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            score_date = parse_date(str(item.get('date') or ''))
+        except ValueError:
+            score_date = None
+        if not score_date or score_date in seen_dates:
+            return Response({'error': 'scores must have distinct dates in YYYY-MM-DD format'}, status=status.HTTP_400_BAD_REQUEST)
+        seen_dates.add(score_date)
+        parsed_scores.append((score_date, item))
+
+    try:
+        user = User.objects.get(id=user_id)
+    except User.DoesNotExist:
+        return Response({'error': 'User does not exist'}, status=status.HTTP_404_NOT_FOUND)
+
+    with transaction.atomic():
+        results = []
+        created_dates = []
+        for score_date, item in parsed_scores:
+            values = {field: item.get(field) for field in SADHANA_FIELDS}
+            values['notes'] = values.get('notes') or ''
+            updated_at = parse_datetime(str(item.get('updatedAt') or '')) or timezone.now()
+            if timezone.is_naive(updated_at):
+                updated_at = timezone.make_aware(updated_at, datetime_timezone.utc)
+            score, created = SadhanaScore.objects.update_or_create(
+                user=user, date=score_date, defaults={**values, 'updated_at': updated_at},
+            )
+            results.append({**_sadhana_data(score), 'userId': user.id, 'created': created})
+            if created:
+                created_dates.append(score_date.isoformat())
+        if created_dates:
+            dates = ', '.join(sorted(created_dates))
+            mentors = User.objects.filter(mentees__mentee=user).distinct()
+            for mentor in mentors:
+                notification = Notification.objects.create(
+                    sender_id=user.id,
+                    receiver_id=mentor.id,
+                    sender_name=user.full_name,
+                    receiver_name=mentor.full_name,
+                    type='sadhana',
+                    status='pending',
+                    message=f'{user.full_name} submitted Sadhana reports for {dates}.',
+                )
+                transaction.on_commit(
+                    lambda notification=notification, mentor=mentor:
+                    _push_sadhana_notification(notification, mentor)
+                )
+    return Response(results if is_batch else results[0], status=status.HTTP_200_OK)
+
+
+def _push_sadhana_notification(notification, mentor):
+    try:
+        push_notification(notification, mentor)
+    except Exception:
+        logger.exception('Could not push Sadhana notification %s', notification.id)
+
+
+@api_view(['GET'])
+def get_sadhana_scores(request):
+    user_id = request.query_params.get('userId')
+    if not user_id:
+        return Response({'error': 'userId is required'}, status=status.HTTP_400_BAD_REQUEST)
+    if not _can_read_user(request, user_id):
+        return Response({'error': 'No mentorship between these users.'}, status=status.HTTP_403_FORBIDDEN)
+
+    scores = SadhanaScore.objects.filter(user_id=user_id)
+    date_value = request.query_params.get('date')
+    date_from = request.query_params.get('from')
+    date_to = request.query_params.get('to')
+    if date_value:
+        parsed = parse_date(date_value)
+        if not parsed:
+            return Response({'error': 'date must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+        scores = scores.filter(date=parsed)
+    if date_from:
+        parsed = parse_date(date_from)
+        if not parsed:
+            return Response({'error': 'from must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+        scores = scores.filter(date__gte=parsed)
+    if date_to:
+        parsed = parse_date(date_to)
+        if not parsed:
+            return Response({'error': 'to must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+        scores = scores.filter(date__lte=parsed)
+    return Response([_sadhana_data(score) for score in scores], status=status.HTTP_200_OK)
 
 
 @api_view(['POST'])
