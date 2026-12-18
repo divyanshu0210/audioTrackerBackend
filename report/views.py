@@ -418,6 +418,67 @@ def get_watch_history_by_date(request):
 
 
 @api_view(['GET'])
+def get_watch_history_by_range(request):
+    user_id = request.GET.get('userId')
+    date_from = request.GET.get('from')
+    date_to = request.GET.get('to')
+    mentor_id = request.GET.get('mentor_id')
+
+    if not user_id or not date_from or not date_to or not mentor_id:
+        return Response({'error': "'userId', 'mentor_id', 'from' and 'to' are required."}, status=400)
+    try:
+        start = date_type.fromisoformat(date_from)
+        end = date_type.fromisoformat(date_to)
+    except ValueError:
+        return Response({'error': 'from and to must be YYYY-MM-DD.'}, status=400)
+    if start > end:
+        return Response({'error': 'from must not be after to.'}, status=400)
+    if str(mentor_id) != str(user_id) and not Mentorship.objects.filter(
+        mentor_id=mentor_id, mentee_id=user_id,
+    ).exists():
+        return Response({'error': 'No mentorship between these users.'}, status=403)
+
+    reports = (
+        VideoWatchReport.objects
+        .filter(user_id=user_id, date__range=(start, end))
+        .select_related('video')
+        .order_by('-lastWatchedAt')
+    )
+    grouped = {}
+    for report in reports:
+        video = report.video
+        row = grouped.setdefault(video.videoId, {
+            'id': video.id,
+            'userId': user_id,
+            'videoId': video.videoId,
+            'watchedIntervals': [],
+            'todayIntervals': [],
+            'date': report.date.isoformat(),
+            'lastWatchedAt': report.lastWatchedAt.isoformat(),
+            'lastWatchTime': 0,
+            'watchTimePerDay': 0,
+            'newWatchTimePerDay': 0,
+            'unfltrdWatchTimePerDay': 0,
+            'videoNameInfo': video.name,
+            'duration': video.duration,
+            'source_type': video.type,
+            'mimetype': video.mimetype,
+            'drive_file_id': video.drive_file_id,
+        })
+        row['watchedIntervals'].extend(report.watchedIntervals or [])
+        row['todayIntervals'].extend(report.todayIntervals or [])
+        row['lastWatchTime'] += report.lastWatchTime
+        row['watchTimePerDay'] += report.watchTimePerDay
+        row['newWatchTimePerDay'] += report.newWatchTimePerDay
+        row['unfltrdWatchTimePerDay'] += report.unfltrdWatchTimePerDay
+        if report.lastWatchedAt.isoformat() > row['lastWatchedAt']:
+            row['lastWatchedAt'] = report.lastWatchedAt.isoformat()
+            row['date'] = report.date.isoformat()
+
+    return Response(list(grouped.values()), status=status.HTTP_200_OK)
+
+
+@api_view(['GET'])
 def get_hourly_watch_map(request):
     """
     The raw clock intervals a user recorded over the last `days` days, so a
