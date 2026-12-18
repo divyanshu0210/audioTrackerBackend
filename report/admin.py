@@ -1,5 +1,5 @@
 from django.contrib import admin
-from .models import SadhanaScore, Video, VideoWatchReport, YouTubeSearch
+from .models import SadhanaReview, SadhanaScore, Video, VideoWatchReport, YouTubeSearch
 
 @admin.register(Video)
 class VideoAdmin(admin.ModelAdmin):
@@ -21,6 +21,14 @@ class SadhanaScoreAdmin(admin.ModelAdmin):
     list_filter = ('date', 'mangalArati', 'yoga')
     ordering = ('-date',)
     list_select_related = ('user',)
+
+
+@admin.register(SadhanaReview)
+class SadhanaReviewAdmin(admin.ModelAdmin):
+    list_display = ('mentor', 'score', 'status', 'remarks', 'reviewed_at')
+    list_filter = ('status', 'reviewed_at')
+    search_fields = ('mentor__email', 'score__user__email', 'score__user__full_name')
+    list_select_related = ('mentor', 'score', 'score__user')
 
 
 @admin.register(YouTubeSearch)

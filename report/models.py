@@ -89,6 +89,25 @@ class SadhanaScore(models.Model):
     def __str__(self):
         return f"{self.user_id} - Sadhana - {self.date}"
 
+
+class SadhanaReview(models.Model):
+    STATUS_CHOICES = [
+        ('pending', 'Pending'),
+        ('approved', 'Approved'),
+    ]
+
+    score = models.ForeignKey(SadhanaScore, on_delete=models.CASCADE, related_name='reviews')
+    mentor = models.ForeignKey(User, on_delete=models.CASCADE, related_name='sadhana_reviews')
+    status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
+    remarks = models.TextField(blank=True, default='')
+    reviewed_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-reviewed_at']
+
+    def __str__(self):
+        return f"{self.mentor_id} - comment - {self.score_id}"
+
 class YouTubeSearch(models.Model):
     user = models.ForeignKey(User, on_delete=models.CASCADE, db_column='userId')
     query_key = models.TextField()

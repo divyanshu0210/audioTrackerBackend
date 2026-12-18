@@ -1,7 +1,7 @@
 from rest_framework.decorators import api_view
 from rest_framework.response import Response
 from rest_framework import status
-from .models import Video, VideoWatchReport, SadhanaScore, YouTubeSearch
+from .models import Video, VideoWatchReport, SadhanaScore, SadhanaReview, YouTubeSearch
 from mentor_mentee.models import User, Mentorship
 from django.utils import timezone
 from collections import defaultdict
@@ -23,12 +23,28 @@ SADHANA_FIELDS = [
 ]
 
 
-def _sadhana_data(score):
-    return {
+def _sadhana_data(score, review=None, comments=None):
+    data = {
         'date': score.date.isoformat(),
         **{field: getattr(score, field) for field in SADHANA_FIELDS},
         'updatedAt': score.updated_at.isoformat(),
     }
+    data.update({
+        'reviewStatus': review.status if review else 'pending',
+        'reviewRemarks': review.remarks if review else '',
+        'reviewedAt': review.reviewed_at.isoformat() if review and review.reviewed_at else None,
+        'comments': [
+            {
+                'id': comment.id,
+                'mentorId': comment.mentor_id,
+                'remarks': comment.remarks,
+                'status': comment.status,
+                'createdAt': comment.reviewed_at.isoformat() if comment.reviewed_at else None,
+            }
+            for comment in (comments or [])
+        ],
+    })
+    return data
 
 
 def _can_read_user(request, user_id):
@@ -136,7 +152,67 @@ def get_sadhana_scores(request):
         if not parsed:
             return Response({'error': 'to must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
         scores = scores.filter(date__lte=parsed)
-    return Response([_sadhana_data(score) for score in scores], status=status.HTTP_200_OK)
+    mentor_id = request.query_params.get('mentor_id')
+    reviews = {}
+    comments_by_score = {}
+    if mentor_id and mentor_id != str(user_id):
+        mentor_comments = SadhanaReview.objects.filter(
+            score__in=scores, mentor_id=mentor_id,
+        )
+        for comment in mentor_comments:
+            comments_by_score.setdefault(comment.score_id, []).append(comment)
+        reviews = {
+            score_id: comments[0]
+            for score_id, comments in comments_by_score.items()
+            if comments
+        }
+    return Response([
+        _sadhana_data(score, reviews.get(score.id), comments_by_score.get(score.id, []))
+        for score in scores
+    ], status=status.HTTP_200_OK)
+
+
+@api_view(['POST'])
+def review_sadhana_score(request):
+    user_id = request.data.get('userId') or request.data.get('user')
+    mentor_id = request.data.get('mentorId') or request.data.get('mentor_id')
+    requested_dates = request.data.get('dates')
+    if requested_dates is None:
+        requested_dates = [request.data.get('date')]
+    remarks = str(request.data.get('comment') or request.data.get('remarks') or '').strip()
+
+    if not user_id or not mentor_id or not isinstance(requested_dates, list) or not remarks:
+        return Response({'error': 'userId, mentorId, dates and comment are required'}, status=status.HTTP_400_BAD_REQUEST)
+    if not Mentorship.objects.filter(mentor_id=mentor_id, mentee_id=user_id).exists():
+        return Response({'error': 'No mentorship between these users.'}, status=status.HTTP_403_FORBIDDEN)
+
+    score_dates = []
+    for value in requested_dates:
+        score_date = parse_date(str(value or ''))
+        if not score_date:
+            return Response({'error': 'dates must be YYYY-MM-DD'}, status=status.HTTP_400_BAD_REQUEST)
+        score_dates.append(score_date)
+
+    scores = list(SadhanaScore.objects.filter(user_id=user_id, date__in=score_dates).order_by('date'))
+    if not scores:
+        return Response({'error': 'No Sadhana scores found'}, status=status.HTTP_404_NOT_FOUND)
+
+    reviewed_at = timezone.now()
+    SadhanaReview.objects.bulk_create([
+        SadhanaReview(
+            score=score,
+            mentor_id=mentor_id,
+            status='approved',
+            remarks=remarks,
+            reviewed_at=reviewed_at,
+        )
+        for score in scores
+    ])
+    return Response({
+        'dates': [score.date.isoformat() for score in scores],
+        'comment': remarks,
+        'status': 'approved',
+    }, status=status.HTTP_200_OK)
 
 
 @api_view(['GET', 'POST'])
